@@ -15,6 +15,7 @@ from sceptre.template import Template
 from sceptre.connection_manager import ConnectionManager
 from sceptre.exceptions import UnsupportedTemplateFileTypeError
 from sceptre.exceptions import TemplateSceptreHandlerError, TemplateNotFoundError
+from sceptre.exceptions import TemplateHandlerNotFoundError
 from sceptre.template_handlers import TemplateHandler
 
 
@@ -362,3 +363,43 @@ class TestTemplate(object):
 
         result = self.template.body
         assert result == "---\n" + str(sentinel.template_handler_argument)
+
+    def test_body_decodes_bytes_returned_by_handler(self):
+        self.template.handler_config = {"type": "test", "argument": b"bytes_body"}
+        self.template._registry = {"test": MockTemplateHandler}
+
+        result = self.template.body
+        assert result == "---\nbytes_body"
+
+    @patch("sceptre.template.Template._create_bucket")
+    @patch("sceptre.template.Template._bucket_exists")
+    def test_upload_to_s3_creates_bucket_when_it_does_not_exist(
+        self, mock_bucket_exists, mock_create_bucket
+    ):
+        self.template._body = '{"template": "mock"}'
+        mock_bucket_exists.return_value = False
+        self.template.s3_details = {
+            "bucket_name": "bucket-name",
+            "bucket_key": "bucket-key",
+        }
+
+        self.template.upload_to_s3()
+
+        mock_create_bucket.assert_called_once_with()
+
+    def test_bucket_exists_reraises_non_not_found_client_error(self):
+        self.template.s3_details = {
+            "bucket_name": "bucket-name",
+            "bucket_key": "bucket-key",
+        }
+        self.template.connection_manager.call.side_effect = ClientError(
+            {"Error": {"Code": "403", "Message": "Forbidden"}}, sentinel.operation
+        )
+
+        with pytest.raises(ClientError) as e:
+            self.template._bucket_exists()
+        assert e.value.response["Error"]["Message"] == "Forbidden"
+
+    def test_get_handler_of_type_raises_when_type_not_registered(self):
+        with pytest.raises(TemplateHandlerNotFoundError):
+            self.template._get_handler_of_type("nonexistent_handler_type")

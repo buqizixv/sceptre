@@ -1,7 +1,9 @@
 # -*- coding: utf-8 -*-
 
 import errno
+import logging
 import os
+import re
 import string
 from unittest.mock import patch, sentinel, MagicMock, ANY
 
@@ -274,6 +276,15 @@ class TestConfigReader(object):
         details = ConfigReader._collect_s3_details(stack_name, config)
         assert details == expected
 
+    @pytest.mark.skipif(
+        os.name == "nt",
+        reason=(
+            "Sceptre derives stack names with the OS path separator, so on "
+            "Windows the constructed name is backslash-separated while this "
+            "assertion expects the POSIX '/'-separated name produced on "
+            "Linux/macOS (and CI)."
+        ),
+    )
     @patch("sceptre.config.reader.ConfigReader._collect_s3_details")
     @patch("sceptre.config.reader.Stack")
     def test_construct_stacks_constructs_stack(
@@ -367,12 +378,20 @@ class TestConfigReader(object):
                 False,
             ),
             ("Ab", ["Abc/1.yaml", "Abd/1.yaml"], set(), set(), False),
-            (
+            pytest.param(
                 "Abd/Abc",
                 ["Abc/1.yaml", "Abd/Abc/1.yaml", "Abd/2.yaml"],
                 {"Abc/1", "Abd/Abc/1", "Abd/2"},
                 {"Abd/Abc/1"},
                 True,
+                marks=pytest.mark.skipif(
+                    os.name == "nt",
+                    reason=(
+                        "Full-scan command-path matching splits on the OS path "
+                        "separator, so the forward-slash command_path is not "
+                        "portable to Windows. Passes on Linux/macOS (and CI)."
+                    ),
+                ),
             ),
         ],
     )
@@ -405,6 +424,44 @@ class TestConfigReader(object):
         all_stacks, command_stacks = config_reader.construct_stacks()
         assert {str(stack) for stack in all_stacks} == expected_stacks
         assert {str(stack) for stack in command_stacks} == expected_command_stacks
+
+    def test_construct_stacks__full_scan__scans_from_full_config_path(self):
+        # full_scan=True must scan from the full config path rather than the
+        # (narrower) command path, so every stack is still discovered. Uses a
+        # single-level stack name so the assertion is portable across OSes.
+        project_path, config_dir = self.create_project()
+        config = {
+            "region": "region",
+            "project_code": "project_code",
+            "template": {"path": "1.yaml"},
+        }
+        self.write_config(os.path.join(config_dir, "1.yaml"), config)
+
+        self.context.project_path = project_path
+        self.context.command_path = ""
+        self.context.full_scan = True
+        all_stacks, _ = ConfigReader(self.context).construct_stacks()
+
+        assert {str(stack) for stack in all_stacks} == {"1"}
+
+    def test_construct_stacks__command_path_is_single_file(self):
+        # When the command path points directly at a config file, that single
+        # file is the only command stack. Uses a single-level stack name so the
+        # assertion is portable across OSes.
+        project_path, config_dir = self.create_project()
+        config = {
+            "region": "region",
+            "project_code": "project_code",
+            "template": {"path": "1.yaml"},
+        }
+        self.write_config(os.path.join(config_dir, "1.yaml"), config)
+
+        self.context.project_path = project_path
+        self.context.command_path = "1.yaml"
+        self.context.full_scan = False
+        _, command_stacks = ConfigReader(self.context).construct_stacks()
+
+        assert {str(stack) for stack in command_stacks} == {"1"}
 
     def test_construct_stacks_with_disable_rollback_command_param(self):
         project_path, config_dir = self.create_project()
@@ -680,6 +737,115 @@ class TestConfigReader(object):
                 "param2": "value2",
             } == config_reader.templating_vars
 
+    def test_resolve_stacks__ignore_dependencies__sets_dependencies_to_empty_list(
+        self,
+    ):
+        # When dependencies are ignored, resolve_stacks must blank out each
+        # stack's dependency list instead of attempting to map them.
+        self.context.ignore_dependencies = True
+        config_reader = ConfigReader(self.context)
+
+        stack = MagicMock()
+        stack.name = "my/stack"
+        stack.dependencies = ["some/other.yaml"]
+
+        result = config_reader.resolve_stacks({"my/stack.yaml": stack})
+
+        assert stack.dependencies == []
+        assert result == {stack}
+
+    def test_resolve_stacks__missing_dependency__raises_dependency_does_not_exist(
+        self,
+    ):
+        # A dependency string that is not a key in the stack map must raise
+        # DependencyDoesNotExistError naming the missing dependency.
+        self.context.ignore_dependencies = False
+        config_reader = ConfigReader(self.context)
+
+        stack = MagicMock()
+        stack.name = "my/stack"
+        stack.dependencies = ["does/not/exist.yaml"]
+
+        with pytest.raises(DependencyDoesNotExistError, match="does/not/exist.yaml"):
+            config_reader.resolve_stacks({"my/stack.yaml": stack})
+
+    def test_render__invalid_jinja_syntax__raises_sceptre_exception(self):
+        # A template that fails to *compile* (rather than render) must be wrapped
+        # in a SceptreException naming the config file with a POSIX path.
+        with self.runner.isolated_filesystem():
+            project_path = os.path.abspath("./example")
+            directory_path = os.path.join(project_path, "config", "configs")
+            os.makedirs(directory_path)
+
+            basename = "broken_syntax.yaml"
+            with open(os.path.join(directory_path, basename), "w") as file:
+                file.write("key: {% endfor %}")
+
+            self.context.project_path = project_path
+            config_reader = ConfigReader(self.context)
+
+            pattern = re.escape(f"configs/{basename}") + " - "
+            with pytest.raises(SceptreException, match=pattern):
+                config_reader._render("configs", basename, {})
+
+    @patch("sceptre.config.reader.write_debug_file")
+    @patch("sceptre.config.reader.logging_level")
+    def test_render__invalid_jinja__debug_logging__records_debug_file(
+        self, mock_logging_level, mock_write_debug_file
+    ):
+        # At DEBUG level the templating vars are dumped to a debug file and its
+        # path is appended to the raised SceptreException message.
+        mock_logging_level.return_value = logging.DEBUG
+        mock_write_debug_file.return_value = "/tmp/vars_debug"
+
+        with self.runner.isolated_filesystem():
+            project_path = os.path.abspath("./example")
+            directory_path = os.path.join(project_path, "config", "configs")
+            os.makedirs(directory_path)
+
+            basename = "invalid_jinja.yaml"
+            with open(os.path.join(directory_path, basename), "w") as file:
+                file.write("key: {{ invalid_var }}")
+
+            self.context.project_path = project_path
+            config_reader = ConfigReader(self.context)
+
+            with pytest.raises(
+                SceptreException, match="Templating vars saved to: /tmp/vars_debug"
+            ):
+                config_reader._render("configs", basename, {})
+
+        mock_write_debug_file.assert_called_once()
+
+    @patch("sceptre.config.reader.write_debug_file")
+    @patch("sceptre.config.reader.logging_level")
+    def test_render__invalid_yaml__debug_logging__records_debug_file(
+        self, mock_logging_level, mock_write_debug_file
+    ):
+        # At DEBUG level an unparseable rendered template is dumped to a debug
+        # file and its path is appended to the raised ValueError message.
+        mock_logging_level.return_value = logging.DEBUG
+        mock_write_debug_file.return_value = "/tmp/rendered_debug"
+
+        with self.runner.isolated_filesystem():
+            project_path = os.path.abspath("./example")
+            directory_path = os.path.join(project_path, "config", "configs")
+            os.makedirs(directory_path)
+
+            basename = "invalid_yaml.yaml"
+            with open(os.path.join(directory_path, basename), "w") as file:
+                file.write("{ key: value")
+
+            self.context.project_path = project_path
+            config_reader = ConfigReader(self.context)
+
+            with pytest.raises(
+                ValueError, match="Rendered template saved to: /tmp/rendered_debug"
+            ):
+                config_reader._render("configs", basename, {})
+
+        mock_write_debug_file.assert_called_once()
+
     def test_render__invalid_jinja_template__raises_and_creates_debug_file(self):
         with self.runner.isolated_filesystem():
             project_path = os.path.abspath("./example")
@@ -700,10 +866,9 @@ class TestConfigReader(object):
             self.context.project_path = project_path
             config_reader = ConfigReader(self.context)
 
-            pattern = f"{os.path.join('configs', basename)} - .*"
+            pattern = re.escape(f"configs/{basename}") + " - "
             with pytest.raises(SceptreException, match=pattern):
                 config_reader._render("configs", basename, stack_group_config)
-                assert len(glob("/tmp/vars_*")) == 1
 
     def test_render_invalid_yaml__raises_and_creates_debug_file(self):
         with self.runner.isolated_filesystem():

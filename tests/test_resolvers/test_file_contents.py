@@ -1,5 +1,6 @@
 # -*- coding: utf-8 -*-
 
+import os
 import tempfile
 import pytest
 
@@ -11,11 +12,17 @@ class TestFileContentsResolver(object):
         self.file_contents_resolver = FileContents(argument=None)
 
     def test_resolving_with_existing_file(self):
-        with tempfile.NamedTemporaryFile(mode="w+") as f:
-            f.write("file contents")
-            f.seek(0)
-            self.file_contents_resolver.argument = f.name
+        # NOTE: We close the file before re-opening it by name so this test is
+        # portable to Windows, where a NamedTemporaryFile cannot be opened a
+        # second time while the original handle is still open.
+        tmp = tempfile.NamedTemporaryFile(mode="w+", delete=False)
+        try:
+            tmp.write("file contents")
+            tmp.close()
+            self.file_contents_resolver.argument = tmp.name
             result = self.file_contents_resolver.resolve()
+        finally:
+            os.remove(tmp.name)
 
         assert result == "file contents"
 

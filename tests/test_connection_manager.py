@@ -261,6 +261,64 @@ class TestConnectionManager(object):
                 self.profile, self.region, self.connection_manager.sceptre_role
             )
 
+    def test_get_session__assumed_role_returns_empty_credentials__raises_invalid_aws_credentials_error(
+        self,
+    ):
+        # The base session must have credentials (so the first guard passes),
+        # but the session built from the assume_role response must not, which
+        # has to raise InvalidAWSCredentialsError naming the role (not the
+        # profile/region branch covered by the test above).
+        self.connection_manager._boto_sessions = {}
+        sceptre_role = "arn:aws:iam::123456:role/my-role"
+
+        sts_client_mock = self.mock_session.client.return_value
+        sts_client_mock.assume_role.return_value = {
+            "Credentials": {
+                "AccessKeyId": "new_id",
+                "SecretAccessKey": "new_key",
+                "SessionToken": "new_token",
+            }
+        }
+        # First get_credentials() call is the base session (truthy); the second
+        # is the assumed-role session, which returns None.
+        self.mock_session.get_credentials.side_effect = [Mock(), None]
+
+        with pytest.raises(
+            InvalidAWSCredentialsError,
+            match="Role: arn:aws:iam::123456:role/my-role",
+        ):
+            self.connection_manager._get_session(
+                self.profile, self.region, sceptre_role
+            )
+
+    def test_get_session__iam_role_kwarg__emits_deprecation_warning_and_assumes_it(
+        self,
+    ):
+        # call() resolves iam_role -> sceptre_role before reaching _get_session,
+        # so the deprecated iam_role keyword branch of _get_session is only
+        # reachable by invoking it directly.
+        self.connection_manager._boto_sessions = {}
+        iam_role = "arn:aws:iam::123456:role/legacy-role"
+
+        sts_client_mock = self.mock_session.client.return_value
+        sts_client_mock.assume_role.return_value = {
+            "Credentials": {
+                "AccessKeyId": "new_id",
+                "SecretAccessKey": "new_key",
+                "SessionToken": "new_token",
+            }
+        }
+
+        with pytest.warns(DeprecationWarning, match="iam_role"):
+            self.connection_manager._get_session(
+                self.profile, self.region, None, iam_role=iam_role
+            )
+
+        # The deprecated iam_role value must be used as the role that is assumed.
+        sts_client_mock.assume_role.assert_called_once()
+        _, assume_role_kwargs = sts_client_mock.assume_role.call_args
+        assert assume_role_kwargs["RoleArn"] == iam_role
+
     def test_get_client_with_no_pre_existing_clients(self):
         service = "s3"
         region = "eu-west-1"

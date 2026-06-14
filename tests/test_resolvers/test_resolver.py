@@ -417,6 +417,38 @@ class TestResolvableContainerPropertyDescriptor:
 
         assert self.mock_object.resolvable_container_property["resolver"] == "abc"
 
+    @pytest.mark.xfail(
+        strict=True,
+        reason=(
+            "Known bug: ResolvableContainerProperty.ResolveLater.__call__ references "
+            "self.logger when a deferred resolver resolves to None, but ResolveLater has "
+            "no logger attribute, raising AttributeError instead of deleting the key. "
+            "Remove this xfail once the source is fixed."
+        ),
+    )
+    def test_get__deferred_resolver_resolves_to_none__deletes_it_from_container(self):
+        # A resolver that references the same property forces a deferred
+        # (ResolveLater) resolution. When that deferred resolver resolves to
+        # None, its key should be removed from the container.
+        class MyResolver(Resolver):
+            def resolve(self):
+                # Access the same property to trigger the deferred resolution path.
+                self.stack.resolvable_container_property["other_value"]
+                return None
+
+        resolver = MyResolver()
+        self.mock_object.resolvable_container_property = {
+            "other_value": "abc",
+            "resolver": resolver,
+        }
+
+        assert self.mock_object.resolvable_container_property == {"other_value": "abc"}
+
+
+    def test_resolvable_property_repr(self):
+        prop = ResolvableValueProperty("my_property")
+        assert repr(prop) == "<ResolvableValueProperty(my_property)>"
+
     def test_get__resolver_references_itself__raises_recursive_resolve(self):
         class RecursiveResolver(Resolver):
             def resolve(self):

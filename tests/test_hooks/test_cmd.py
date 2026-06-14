@@ -1,4 +1,5 @@
 # -*- coding: utf-8 -*-
+import os
 from subprocess import CalledProcessError
 from unittest.mock import Mock
 import pytest
@@ -6,6 +7,15 @@ import pytest
 from sceptre.exceptions import InvalidHookArgumentTypeError
 from sceptre.hooks.cmd import Cmd
 from sceptre.stack import Stack
+
+# Several of the tests below exercise behaviour that is specific to a POSIX
+# shell (e.g. ``/bin/sh``/``/bin/bash`` semantics, ``$0``/``$VAR`` expansion or
+# POSIX errno messages). These cannot run under ``cmd.exe`` on Windows, so we
+# skip them there. They continue to run unchanged on Linux/macOS (including CI).
+unix_only = pytest.mark.skipif(
+    os.name == "nt",
+    reason="Relies on POSIX shell semantics; not portable to Windows.",
+)
 
 RUN_ERROR_MESSAGE = (
     r"^A cmd hook requires either a string argument or an object with a `run` "
@@ -87,6 +97,7 @@ def test_dict_with_list_shell_raises_exception(stack):
         Cmd({"run": "echo hello", "shell": ["/bin/bash"]}, stack).run()
 
 
+@unix_only
 def test_dict_with_typo_shell_raises_exception(stack):
     message = r"^\[Errno 2\] No such file or directory: '/bin/bsah'$"
     with pytest.raises(FileNotFoundError, match=message):
@@ -94,6 +105,7 @@ def test_dict_with_typo_shell_raises_exception(stack):
         Cmd({"run": "echo hello", "shell": typo}, stack).run()
 
 
+@unix_only
 def test_dict_with_non_executable_shell_raises_exception(stack):
     message = r"^\[Errno 13\] Permission denied: '/'$"
     with pytest.raises(PermissionError, match=message):
@@ -124,6 +136,7 @@ def test_nonzero_exit_raises_exception(stack):
         Cmd("exit 1", stack).run()
 
 
+@unix_only
 def test_hook_writes_to_stdout(stack, capfd):
     Cmd("echo hello", stack).run()
     cap = capfd.readouterr()
@@ -131,6 +144,7 @@ def test_hook_writes_to_stdout(stack, capfd):
     assert cap.err.strip() == ""
 
 
+@unix_only
 def test_hook_writes_to_stderr(stack, capfd):
     Cmd("echo hello >&2", stack).run()
     cap = capfd.readouterr()
@@ -138,6 +152,7 @@ def test_hook_writes_to_stderr(stack, capfd):
     assert cap.err.strip() == "hello"
 
 
+@unix_only
 def test_default_shell_is_sh(stack, capfd):
     Cmd("echo $0", stack).run()
     cap = capfd.readouterr()
@@ -161,6 +176,7 @@ def test_dict_with_null_shell_uses_default_shell(stack, capfd):
     assert cap1 == cap2
 
 
+@unix_only
 def test_shell_parameter_sets_the_shell(stack, capfd):
     # Determine the local path to bash (it's not always /bin/bash)
     Cmd("echo $0", stack).run()
@@ -175,6 +191,7 @@ def test_shell_parameter_sets_the_shell(stack, capfd):
     assert cap.err.strip() == ""
 
 
+@unix_only
 def test_shell_has_session_environment_variables(stack, capfd):
     stack.connection_manager.create_session_environment_variables = Mock(
         return_value={"AWS_PROFILE": "sceptre_profile"}

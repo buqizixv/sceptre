@@ -217,6 +217,40 @@ class TestStackOutputExternalResolver(object):
         )
         assert stack.dependencies == []
 
+    @patch("sceptre.resolvers.stack_output.StackOutputExternal._get_output_value")
+    def test_resolve__empty_argument__raises_sceptre_exception(
+        self, mock_get_output_value
+    ):
+        stack = MagicMock(spec=Stack)
+        stack.name = "my/stack"
+        resolver = StackOutputExternal("", stack)
+
+        with pytest.raises(
+            SceptreException,
+            match="!stack_output_external requires at least one argument",
+        ):
+            resolver.resolve()
+
+        mock_get_output_value.assert_not_called()
+
+    @patch("sceptre.resolvers.stack_output.StackOutputExternal._get_output_value")
+    def test_resolve__too_many_extra_args__raises_sceptre_exception(
+        self, mock_get_output_value
+    ):
+        stack = MagicMock(spec=Stack)
+        stack.name = "my/stack"
+        resolver = StackOutputExternal(
+            "another/account-vpc::VpcId profile::region::role::extra", stack
+        )
+
+        with pytest.raises(
+            SceptreException,
+            match="second arg should be",
+        ):
+            resolver.resolve()
+
+        mock_get_output_value.assert_not_called()
+
 
 class MockStackOutputBase(StackOutputBase):
     """

@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 
-from unittest.mock import MagicMock, sentinel
+from unittest.mock import MagicMock, patch, sentinel
 from deprecation import fail_if_not_removed
 
 import pytest
@@ -335,6 +335,43 @@ class TestStack(object):
     ):
         stack = Stack("test", "test", "test", "test", iam_role_session_duration=123456)
         assert stack.sceptre_role_session_duration == 123456
+
+    def test_str_returns_name(self):
+        assert str(self.stack) == "dev/app/stack"
+
+    def test_hash_uses_name(self):
+        assert hash(self.stack) == hash("dev/app/stack")
+
+    @patch("sceptre.stack.Template")
+    def test_template__created_lazily_and_cached(self, mock_template_class):
+        self.stack._template = None
+        self.stack._connection_manager = MagicMock()
+
+        result = self.stack.template
+
+        mock_template_class.assert_called_once_with(
+            name=self.stack.name,
+            handler_config=self.stack.template_handler_config,
+            sceptre_user_data=self.stack.sceptre_user_data,
+            stack_group_config=self.stack.stack_group_config,
+            s3_details=self.stack.s3_details,
+            connection_manager=self.stack._connection_manager,
+        )
+        assert result is mock_template_class.return_value
+
+        # Second access returns the cached instance without re-creating it.
+        assert self.stack.template is result
+        mock_template_class.assert_called_once()
+
+    def test_init__no_template_config__raises_invalid_config_file_error(self):
+        with pytest.raises(
+            InvalidConfigFileError, match="template is a required Stack Config"
+        ):
+            Stack(
+                name="stack_name",
+                project_code="project_code",
+                region="region",
+            )
 
 
 class TestStackSceptreUserData(object):
