@@ -821,7 +821,7 @@ class TestCli:
             os.environ["AWS_DEFAULT_REGION"] = region
             defaults = {"project_code": "example", "region": region}
 
-            result = self.runner.invoke(cli, ["new", "project", "example"])
+            result = self.runner.invoke(cli, ["new", "project", "example"], input="\n\n")
             assert not result.exception
             assert os.path.isdir(config_dir)
             assert os.path.isdir(template_dir)

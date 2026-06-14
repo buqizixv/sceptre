@@ -1,5 +1,6 @@
 # -*- coding: utf-8 -*-
 
+import os
 import tempfile
 import pytest
 
@@ -11,13 +12,17 @@ class TestFileContentsResolver(object):
         self.file_contents_resolver = FileContents(argument=None)
 
     def test_resolving_with_existing_file(self):
-        with tempfile.NamedTemporaryFile(mode="w+") as f:
+        with tempfile.NamedTemporaryFile(mode="w+", delete=False, suffix=".txt") as f:
             f.write("file contents")
-            f.seek(0)
-            self.file_contents_resolver.argument = f.name
-            result = self.file_contents_resolver.resolve()
+            f.flush()
+            temp_path = f.name
 
-        assert result == "file contents"
+        try:
+            self.file_contents_resolver.argument = temp_path
+            result = self.file_contents_resolver.resolve()
+            assert result == "file contents"
+        finally:
+            os.unlink(temp_path)
 
     def test_resolving_with_non_existant_file(self):
         with pytest.raises(IOError):

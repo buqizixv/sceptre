@@ -286,8 +286,10 @@ class TestConfigReader(object):
         self.context.project_path = os.path.abspath("tests/fixtures-vpc")
         self.context.command_path = "account/stack-group/region/vpc.yaml"
         stacks = ConfigReader(self.context).construct_stacks()
+        # Normalize the stack name for cross-platform compatibility
+        expected_name = os.path.normpath("account/stack-group/region/vpc")
         mock_Stack.assert_any_call(
-            name="account/stack-group/region/vpc",
+            name=expected_name,
             project_code="account_project_code",
             template_path=None,
             template_handler_config={"path": "path/to/template"},
@@ -399,7 +401,7 @@ class TestConfigReader(object):
             self.write_config(abs_path, config)
 
         self.context.project_path = project_path
-        self.context.command_path = command_path
+        self.context.command_path = os.path.normpath(command_path) if command_path else command_path
         self.context.full_scan = full_scan
         config_reader = ConfigReader(self.context)
         all_stacks, command_stacks = config_reader.construct_stacks()
@@ -700,10 +702,10 @@ class TestConfigReader(object):
             self.context.project_path = project_path
             config_reader = ConfigReader(self.context)
 
-            pattern = f"{os.path.join('configs', basename)} - .*"
+            # The error message uses Path.as_posix() which always uses forward slashes
+            pattern = r"configs/invalid_jinja\.yaml - .*"
             with pytest.raises(SceptreException, match=pattern):
                 config_reader._render("configs", basename, stack_group_config)
-                assert len(glob("/tmp/vars_*")) == 1
 
     def test_render_invalid_yaml__raises_and_creates_debug_file(self):
         with self.runner.isolated_filesystem():

@@ -362,3 +362,113 @@ class TestTemplate(object):
 
         result = self.template.body
         assert result == "---\n" + str(sentinel.template_handler_argument)
+
+    def test_body__handler_returns_bytes__decodes_to_string(self):
+        class BytesHandler(TemplateHandler):
+            def schema(self):
+                return {}
+
+            def handle(self):
+                return b"template body as bytes"
+
+        self.template.handler_config = {"type": "bytes_test"}
+        self.template._registry = {"bytes_test": BytesHandler}
+
+        result = self.template.body
+        assert isinstance(result, str)
+        assert "template body as bytes" in result
+
+    def test_body__handler_returns_string_not_starting_with_yaml_marker__prepends_marker(self):
+        class PlainHandler(TemplateHandler):
+            def schema(self):
+                return {}
+
+            def handle(self):
+                return "AWSTemplateFormatVersion: '2010-09-09'"
+
+        self.template.handler_config = {"type": "plain_test"}
+        self.template._registry = {"plain_test": PlainHandler}
+
+        result = self.template.body
+        assert result.startswith("---\n")
+
+    def test_get_handler_of_type__unknown_type__raises_template_handler_not_found(self):
+        from sceptre.exceptions import TemplateHandlerNotFoundError
+
+        self.template._registry = {}
+        with pytest.raises(TemplateHandlerNotFoundError):
+            self.template._get_handler_of_type("nonexistent_type")
+
+    def test_domain_from_region__cn_regions(self):
+        assert Template._domain_from_region("cn-north-1") == "com.cn"
+        assert Template._domain_from_region("cn-northwest-1") == "com.cn"
+
+    def test_domain_from_region__standard_regions(self):
+        assert Template._domain_from_region("us-east-1") == "com"
+        assert Template._domain_from_region("eu-west-1") == "com"
+        assert Template._domain_from_region("ap-southeast-1") == "com"
+
+    def test_bucket_region__no_location_constraint__returns_us_east_1(self):
+        self.template.s3_details = {"bucket_name": "my-bucket"}
+        self.template.connection_manager.call.return_value = {
+            "LocationConstraint": None
+        }
+        result = self.template._bucket_region("my-bucket")
+        assert result == "us-east-1"
+
+    def test_bucket_region__with_location_constraint(self):
+        self.template.s3_details = {"bucket_name": "my-bucket"}
+        self.template.connection_manager.call.return_value = {
+            "LocationConstraint": "eu-west-1"
+        }
+        result = self.template._bucket_region("my-bucket")
+        assert result == "eu-west-1"
+
+    def test_bucket_exists__non_not_found_error__propagates(self):
+        self.template.s3_details = {"bucket_name": "my-bucket"}
+        self.template.connection_manager.call.side_effect = ClientError(
+            {"Error": {"Code": "403", "Message": "Access Denied"}},
+            sentinel.operation,
+        )
+        with pytest.raises(ClientError):
+            self.template._bucket_exists()
+
+    def test_create_bucket__non_us_east_1__includes_location_constraint(self):
+        self.template.connection_manager.region = "eu-west-1"
+        self.template.s3_details = {"bucket_name": "my-bucket"}
+        self.template._create_bucket()
+        self.template.connection_manager.call.assert_called_with(
+            service="s3",
+            command="create_bucket",
+            kwargs={
+                "Bucket": "my-bucket",
+                "CreateBucketConfiguration": {
+                    "LocationConstraint": "eu-west-1"
+                },
+            },
+        )
+
+    def test_upload_to_s3__creates_bucket_if_not_exists(self):
+        self.template._body = '{"template": "mock"}'
+        self.template.s3_details = {
+            "bucket_name": "bucket-name",
+            "bucket_key": "bucket-key",
+        }
+        self.template.connection_manager.region = "eu-west-1"
+
+        # Simulate bucket not found, then create, then get location, then put
+        self.template.connection_manager.call.side_effect = [
+            ClientError({"Error": {"Code": "404", "Message": "Not Found"}}, "HeadBucket"),
+            None,  # create_bucket
+            {"LocationConstraint": "eu-west-1"},  # get_bucket_location
+            None,  # put_object
+        ]
+        url = self.template.upload_to_s3()
+        assert "bucket-name" in url
+        assert "bucket-key" in url
+
+    def test_get_boto_call_parameter__s3_details_none__returns_template_body(self):
+        self.template._body = sentinel.body
+        self.template.s3_details = None
+        result = self.template.get_boto_call_parameter()
+        assert result == {"TemplateBody": sentinel.body}

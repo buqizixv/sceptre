@@ -1,5 +1,6 @@
 # -*- coding: utf-8 -*-
 
+import os
 import pytest
 
 from sceptre.template_handlers.file import File
@@ -40,7 +41,10 @@ class TestFile(object):
             stack_group_config={"project_path": project_path},
         )
         template_handler.handle()
-        mocked_open.assert_called_with(output_path)
+        # Normalize paths for cross-platform compatibility
+        expected = os.path.normpath(output_path)
+        actual = mocked_open.call_args[0][0]
+        assert os.path.normpath(actual) == expected
 
     @pytest.mark.parametrize(
         "project_path,path,output_path",
@@ -75,7 +79,12 @@ class TestFile(object):
             stack_group_config={"project_path": project_path},
         )
         template_handler.handle()
-        mocked_render.assert_called_with(output_path, {"sceptre_user_data": None}, {})
+        # Normalize paths for cross-platform compatibility
+        expected = os.path.normpath(output_path)
+        actual = mocked_render.call_args[0][0]
+        assert os.path.normpath(actual) == expected
+        assert mocked_render.call_args[0][1] == {"sceptre_user_data": None}
+        assert mocked_render.call_args[0][2] == {}
 
     @pytest.mark.parametrize(
         "project_path,path,output_path",
@@ -110,4 +119,8 @@ class TestFile(object):
             stack_group_config={"project_path": project_path},
         )
         template_handler.handle()
-        mocked_handler.assert_called_with(output_path, None)
+        # Normalize paths for cross-platform compatibility
+        expected = os.path.normpath(output_path)
+        actual = mocked_handler.call_args[0][0]
+        assert os.path.normpath(actual) == expected
+        assert mocked_handler.call_args[0][1] is None

@@ -376,3 +376,134 @@ class TestStackSceptreUserData(object):
             "resolved": TestResolver(stack=stack),
         }
         assert stack.sceptre_user_data["resolved"] == sentinel.primitive_value
+
+
+class TestStackEdgeCases:
+    def test_ensure_boolean__non_boolean_inputs_raise_error(self):
+        with pytest.raises(InvalidConfigFileError):
+            Stack(
+                name="stack",
+                project_code="code",
+                template_handler_config={"path": "path"},
+                region="region",
+                disable_rollback="true",
+            )
+
+    def test_ensure_boolean__with_true_boolean(self):
+        stack = Stack(
+            name="stack",
+            project_code="code",
+            template_handler_config={"path": "path"},
+            region="region",
+            disable_rollback=True,
+        )
+        assert stack.disable_rollback is True
+
+    def test_ensure_boolean__with_false_boolean(self):
+        stack = Stack(
+            name="stack",
+            project_code="code",
+            template_handler_config={"path": "path"},
+            region="region",
+            disable_rollback=False,
+        )
+        assert stack.disable_rollback is False
+
+    @pytest.mark.parametrize(
+        "input_value,expected",
+        [
+            ("string_val", "string_val"),
+            (42, "42"),
+            (3.14, "3.14"),
+            (True, "true"),
+            (False, "false"),
+            (["a", "b"], ["a", "b"]),
+            ([1, 2, True], ["1", "2", "true"]),
+        ],
+    )
+    def test_cast_parameters__various_types(self, input_value, expected):
+        stack = Stack(
+            name="stack",
+            project_code="code",
+            template_handler_config={"path": "path"},
+            region="region",
+            parameters={"param": input_value},
+        )
+        assert stack.parameters["param"] == expected
+
+    def test_hash__based_on_name(self):
+        stack1 = Stack(
+            name="stack",
+            project_code="code",
+            template_handler_config={"path": "path"},
+            region="region",
+        )
+        stack2 = Stack(
+            name="stack",
+            project_code="code",
+            template_handler_config={"path": "path"},
+            region="region",
+        )
+        assert hash(stack1) == hash(stack2)
+
+    def test_str__returns_name(self):
+        stack = Stack(
+            name="my/stack",
+            project_code="code",
+            template_handler_config={"path": "path"},
+            region="region",
+        )
+        assert str(stack) == "my/stack"
+
+    def test_set_field_with_deprecated_alias__both_falsy__uses_preferred(self):
+        stack = Stack(
+            name="stack",
+            project_code="code",
+            template_handler_config={"path": "path"},
+            region="region",
+        )
+        # Both sceptre_role and iam_role are None (falsy)
+        assert stack.sceptre_role is None
+
+    def test_connection_manager__cached_after_first_access(self):
+        stack = Stack(
+            name="stack",
+            project_code="code",
+            template_handler_config={"path": "path"},
+            region="region",
+            sceptre_role="arn:aws:iam::123456:role/my-role",
+        )
+        cm1 = stack.connection_manager
+        cm2 = stack.connection_manager
+        assert cm1 is cm2
+
+    def test_template__cached_after_first_access(self):
+        stack = Stack(
+            name="stack",
+            project_code="code",
+            template_handler_config={"path": "path"},
+            region="region",
+        )
+        t1 = stack.template
+        t2 = stack.template
+        assert t1 is t2
+
+    def test_ignore__non_boolean_raises_error(self):
+        with pytest.raises(InvalidConfigFileError):
+            Stack(
+                name="stack",
+                project_code="code",
+                template_handler_config={"path": "path"},
+                region="region",
+                ignore="yes",
+            )
+
+    def test_obsolete__non_boolean_raises_error(self):
+        with pytest.raises(InvalidConfigFileError):
+            Stack(
+                name="stack",
+                project_code="code",
+                template_handler_config={"path": "path"},
+                region="region",
+                obsolete="yes",
+            )

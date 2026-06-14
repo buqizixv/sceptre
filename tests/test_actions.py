@@ -1633,3 +1633,210 @@ class TestStackActions(object):
         response = self.actions.drift_show(drifted=False)
 
         assert response == expected_response
+
+    @patch("sceptre.plan.actions.StackActions._wait_for_completion")
+    def test_create__non_already_exists_error__propagates(self, mock_wait_for_completion):
+        self.actions.stack._template = Mock(spec=Template)
+        self.actions.stack._template.get_boto_call_parameter.return_value = {
+            "Template": sentinel.template
+        }
+        mock_wait_for_completion.side_effect = ClientError(
+            {"Error": {"Code": "InsufficientCapabilitiesException", "Message": "Boom"}},
+            sentinel.operation,
+        )
+        with pytest.raises(ClientError) as exc_info:
+            self.actions.create()
+        assert exc_info.value.response["Error"]["Code"] == "InsufficientCapabilitiesException"
+
+    @patch("sceptre.plan.actions.StackActions._wait_for_completion")
+    def test_update__non_no_updates_error__propagates(self, mock_wait_for_completion):
+        self.actions.stack._template = Mock(spec=Template)
+        self.actions.stack._template.get_boto_call_parameter.return_value = {
+            "Template": sentinel.template
+        }
+        mock_wait_for_completion.side_effect = ClientError(
+            {"Error": {"Code": "SomeOtherError", "Message": "Some other error"}},
+            sentinel.operation,
+        )
+        with pytest.raises(ClientError) as exc_info:
+            self.actions.update()
+        assert exc_info.value.response["Error"]["Code"] == "SomeOtherError"
+
+    def test_describe_resources__stack_does_not_exist__returns_empty(self):
+        self.actions.connection_manager.call.side_effect = ClientError(
+            {"Error": {"Code": "DoesNotExist", "Message": "Stack does not exist"}},
+            sentinel.operation,
+        )
+        result = self.actions.describe_resources()
+        assert result == {self.stack.name: []}
+
+    @patch("sceptre.plan.actions.StackActions._get_status")
+    def test_create_change_set__exception_caught_and_logged(self, mock_get_status):
+        mock_get_status.return_value = "CREATE_COMPLETE"
+        self.template._body = sentinel.template
+        self.actions.connection_manager.call.side_effect = ClientError(
+            {"Error": {"Code": "SomeError", "Message": "Boom"}},
+            sentinel.operation,
+        )
+        # Should not raise - the exception is caught and logged
+        self.actions.create_change_set(sentinel.change_set_name)
+
+    def test_delete_change_set__exception_caught_and_logged(self):
+        self.actions.connection_manager.call.side_effect = ClientError(
+            {"Error": {"Code": "SomeError", "Message": "Boom"}},
+            sentinel.operation,
+        )
+        # Should not raise
+        self.actions.delete_change_set(sentinel.change_set_name)
+
+    def test_describe_change_set__exception_caught_and_logged(self):
+        self.actions.connection_manager.call.side_effect = ClientError(
+            {"Error": {"Code": "SomeError", "Message": "Boom"}},
+            sentinel.operation,
+        )
+        result = self.actions.describe_change_set(sentinel.change_set_name)
+        assert result == {}
+
+    @patch("sceptre.plan.actions.StackActions._wait_for_completion")
+    def test_execute_change_set__exception_caught_and_logged(self, mock_wait_for_completion):
+        self.actions.connection_manager.call.side_effect = [
+            {"Status": "CREATE_COMPLETE", "ExecutionStatus": "AVAILABLE"},
+            ClientError({"Error": {"Code": "SomeError", "Message": "Boom"}}, sentinel.operation),
+        ]
+        result = self.actions.execute_change_set(sentinel.change_set_name)
+        assert result == 0
+
+    @pytest.mark.parametrize(
+        "reason,expected",
+        [
+            ("The submitted information didn't contain changes", True),
+            ("No updates are to be performed", True),
+            ("Some other reason", False),
+        ],
+    )
+    def test_change_set_creation_failed_due_to_no_changes(self, reason, expected):
+        assert self.actions._change_set_creation_failed_due_to_no_changes(reason) == expected
+
+    def test_list_change_sets__client_error_returns_empty(self):
+        import botocore.exceptions
+        self.actions.connection_manager.call.side_effect = botocore.exceptions.ClientError(
+            {"Error": {"Code": "SomeError", "Message": "Boom"}},
+            "ListChangeSets",
+        )
+        # _list_change_sets catches ClientError and returns []
+        result = self.actions._list_change_sets()
+        assert result == []
+
+    def test_generate__is_alias_for_dump_template(self):
+        self.template._body = sentinel.template_body
+        result = self.actions.generate()
+        assert result == sentinel.template_body
+
+    def test_validate__calls_cloudformation_validate_template(self):
+        self.actions.stack._template = Mock(spec=Template)
+        self.actions.stack._template.get_boto_call_parameter.return_value = {
+            "TemplateBody": sentinel.template
+        }
+        self.actions.connection_manager.call.return_value = {"ValidationResult": "OK"}
+        result = self.actions.validate()
+        self.actions.connection_manager.call.assert_called_with(
+            service="cloudformation",
+            command="validate_template",
+            kwargs={"TemplateBody": sentinel.template},
+        )
+        assert result == {"ValidationResult": "OK"}
+
+    def test_estimate_cost__calls_cloudformation(self):
+        self.actions.stack._template = Mock(spec=Template)
+        self.actions.stack._template.get_boto_call_parameter.return_value = {
+            "TemplateBody": sentinel.template
+        }
+        self.actions.stack.parameters = {"key1": "val1"}
+        self.actions.connection_manager.call.return_value = {"Url": "http://cost"}
+        result = self.actions.estimate_cost()
+        self.actions.connection_manager.call.assert_called_with(
+            service="cloudformation",
+            command="estimate_template_cost",
+            kwargs={
+                "TemplateBody": sentinel.template,
+                "Parameters": [{"ParameterKey": "key1", "ParameterValue": "val1"}],
+            },
+        )
+        assert result == {"Url": "http://cost"}
+
+    def test_fetch_remote_template__non_validation_error_propagates(self):
+        self.actions.connection_manager.call.side_effect = ClientError(
+            {"Error": {"Code": "SomeOtherError", "Message": "Boom"}},
+            sentinel.operation,
+        )
+        with pytest.raises(ClientError) as exc_info:
+            self.actions.fetch_remote_template()
+        assert exc_info.value.response["Error"]["Code"] == "SomeOtherError"
+
+    def test_detect_stack_drift__calls_cloudformation(self):
+        self.actions.connection_manager.call.return_value = {
+            "StackDriftDetectionId": "drift-id"
+        }
+        result = self.actions._detect_stack_drift()
+        self.actions.connection_manager.call.assert_called_with(
+            service="cloudformation",
+            command="detect_stack_drift",
+            kwargs={"StackName": self.stack.external_name},
+        )
+        assert result == {"StackDriftDetectionId": "drift-id"}
+
+    def test_describe_stack_drift_detection_status__calls_cloudformation(self):
+        self.actions.connection_manager.call.return_value = {
+            "DetectionStatus": "DETECTION_COMPLETE"
+        }
+        result = self.actions._describe_stack_drift_detection_status("drift-id")
+        self.actions.connection_manager.call.assert_called_with(
+            service="cloudformation",
+            command="describe_stack_drift_detection_status",
+            kwargs={"StackDriftDetectionId": "drift-id"},
+        )
+        assert result == {"DetectionStatus": "DETECTION_COMPLETE"}
+
+    def test_describe_stack_resource_drifts__calls_cloudformation(self):
+        self.actions.connection_manager.call.return_value = {
+            "StackResourceDrifts": []
+        }
+        result = self.actions._describe_stack_resource_drifts()
+        self.actions.connection_manager.call.assert_called_with(
+            service="cloudformation",
+            command="describe_stack_resource_drifts",
+            kwargs={"StackName": self.stack.external_name},
+        )
+        assert result == {"StackResourceDrifts": []}
+
+    @pytest.mark.parametrize(
+        "parameters,expected",
+        [
+            ({"key1": "value1", "key2": "value2"}, [
+                {"ParameterKey": "key1", "ParameterValue": "value1"},
+                {"ParameterKey": "key2", "ParameterValue": "value2"},
+            ]),
+            ({"key1": None, "key2": "value2"}, [
+                {"ParameterKey": "key2", "ParameterValue": "value2"},
+            ]),
+            ({"key1": ["a", "b", "c"]}, [
+                {"ParameterKey": "key1", "ParameterValue": "a,b,c"},
+            ]),
+            ({}, []),
+        ],
+    )
+    def test_format_parameters__parametrized(self, parameters, expected):
+        result = self.actions._format_parameters(parameters)
+        assert sorted(result, key=lambda x: x["ParameterKey"]) == sorted(
+            expected, key=lambda x: x["ParameterKey"]
+        )
+
+    def test_dump_config__returns_stack_config(self):
+        self.actions.stack.config = {"key": "value"}
+        result = self.actions.dump_config()
+        assert result == {"key": "value"}
+
+    def test_dump_template__returns_template_body(self):
+        self.template._body = sentinel.template_body
+        result = self.actions.dump_template()
+        assert result == sentinel.template_body

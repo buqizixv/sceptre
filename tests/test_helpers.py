@@ -194,3 +194,40 @@ class TestHelpers(object):
         delete_keys_from_containers(arg)
         expected = ["keep me", "keep me"]
         assert a == b == expected
+
+
+class TestWriteDebugFile:
+    def test_write_debug_file__writes_content(self):
+        import os
+        from sceptre.helpers import write_debug_file
+
+        result = write_debug_file("test content", prefix="test_")
+        assert os.path.isfile(result)
+        with open(result) as f:
+            assert f.read() == "test content"
+        os.unlink(result)
+
+    def test_write_debug_file__returns_path_with_prefix(self):
+        import os
+        from sceptre.helpers import write_debug_file
+
+        result = write_debug_file("data", prefix="myprefix_")
+        assert "myprefix_" in os.path.basename(result)
+        os.unlink(result)
+
+
+class TestMaskKey:
+    def test_mask_key__short_key(self):
+        from sceptre.helpers import mask_key
+
+        assert mask_key("abcd") == "abcd"
+
+    def test_mask_key__long_key(self):
+        from sceptre.helpers import mask_key
+
+        assert mask_key("abcdefgh") == "****efgh"
+
+    def test_mask_key__empty_key(self):
+        from sceptre.helpers import mask_key
+
+        assert mask_key("") == ""
